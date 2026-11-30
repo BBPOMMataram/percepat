@@ -96,6 +96,8 @@ class VerifAtkController extends Controller
             'status_id' => 2,
         ]);
 
+        $this->notifyVerifKatim($permintaan);
+
         return response()->json([
             'message' => 'Permintaan ' . $permintaan->status->name,
             'data' => $permintaan,
@@ -129,6 +131,8 @@ class VerifAtkController extends Controller
             'status_id' => 3,
             'kasubbagumum_id' => $kasubbagumum_id,
         ]);
+
+        $this->notifyVerifKabagtu($permintaan);
 
         return response()->json([
             'message' => 'Permintaan ' . $permintaan->status->name,
@@ -189,6 +193,8 @@ class VerifAtkController extends Controller
             'penyerah_id' => $penyerah_id,
             'tgl_penyerahan' => $tglPenyerahan,
         ]);
+
+        $this->notifyVerifPetugas($permintaan);
 
         return response()->json([
             'message' => 'Permintaan ' . $permintaan->status->name,

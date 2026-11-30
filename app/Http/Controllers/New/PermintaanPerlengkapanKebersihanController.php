@@ -147,7 +147,8 @@ class PermintaanPerlengkapanKebersihanController extends Controller
             return response()->json(['status' => 1, 'msg' => 'Barang tidak boleh kosong !'], 400);
         }
 
-        DB::transaction(function () use ($request, $listBarang) {
+        $createdData = null;
+        DB::transaction(function () use ($request, $listBarang, &$createdData) {
             // DI JSON DECODE AGAR DATA PROPERTY PADA OBJECT(KEY) DAPAT TERBACA BUKAN SEBAGAI STRING
             $pemohon = $request->pemohon;
 
@@ -209,7 +210,13 @@ class PermintaanPerlengkapanKebersihanController extends Controller
                 $newInventory->keterangan = $value['keterangan'] ?? null;
                 $newInventory->save();
             }
+
+            $createdData = $data;
         });
+
+        if ($createdData) {
+            $this->notifyPermintaanSubmitted($createdData, (string) $request->katimId, data_get($request->pemohon, 'name'), false);
+        }
 
         return response(['status' => 1, 'msg' => 'Data berhasil tersimpan!']);
     }
@@ -256,6 +263,8 @@ class PermintaanPerlengkapanKebersihanController extends Controller
                 $newInventory->save();
             }
         });
+
+        $this->notifyPermintaanSubmitted($data, (string) $request->katimId, data_get($request->pemohon, 'name'), true);
 
         return response(['status' => 1, 'msg' => 'Data berhasil diperbarui!']);
     }

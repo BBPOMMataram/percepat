@@ -126,7 +126,8 @@ class PermintaanSukuCadangController extends Controller
             return response()->json(['status' => 0, 'msg' => 'Barang tidak boleh kosong!'], 400);
         }
 
-        DB::transaction(function () use ($request, $listBarang) {
+        $createdData = null;
+        DB::transaction(function () use ($request, $listBarang, &$createdData) {
             $pemohon = $request->pemohon;
 
             $data = new Permintaan();
@@ -175,7 +176,13 @@ class PermintaanSukuCadangController extends Controller
 
                 $newInventory->save();
             }
+
+            $createdData = $data;
         });
+
+        if ($createdData) {
+            $this->notifyPermintaanSubmitted($createdData, (string) $request->katimId, data_get($request->pemohon, 'name'), false);
+        }
 
         return response(['status' => 1, 'msg' => 'Data berhasil tersimpan!']);
     }
@@ -231,6 +238,8 @@ class PermintaanSukuCadangController extends Controller
                 $newInventory->save();
             }
         });
+
+        $this->notifyPermintaanSubmitted($data, (string) $request->katimId, data_get($request->pemohon, 'name'), true);
 
         return response(['status' => 1, 'msg' => 'Data berhasil diperbarui!']);
     }
