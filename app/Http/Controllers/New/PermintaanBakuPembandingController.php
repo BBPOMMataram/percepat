@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\New;
 
 use App\Http\Controllers\Controller;
+use App\Models\BakuPembanding;
 use App\Models\Permintaan;
 use App\Models\PermintaanListBakuPembanding;
 use App\Models\User;
