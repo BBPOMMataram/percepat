@@ -76,22 +76,41 @@ class StokOpnameController extends Controller
         }
 
         // Coba cek jika text yang discan adalah format QR kita:
-        // Contoh format QR:
-        // 1) "BPOM-PERCEPAT:baku-pembanding:12"
-        // 2) URL: "http://.../percepat-new/baku-pembanding/12"
-        // 3) atau JSON string
-        // 4) atau ID langsung: 12
-        // 5) atau kode_baru: "BP-001"
+        // 1) URL baru: "https://.../percepat-new/{reagen|baku-pembanding|atk|suku-cadang|perlengkapan}/{id}"
+        // 2) URL lama: "https://.../admin/percepat/stok-opname?code=ATK-12" (atau SUKU-CADANG-5, SC-5, PERLENGKAPAN-3, PK-3)
+        // 3) Kode langsung: "ATK-12", "SUKU-CADANG-5", "SC-5", "PERLENGKAPAN-3", "PK-3"
+        // 4) Format lama: "BPOM-PERCEPAT:baku-pembanding:12" atau JSON string
+        // 5) ID langsung / kode_baru / nama barang
         $parsedType = null;
         $parsedId = null;
 
-        if (preg_match('#percepat-new/(reagen|baku-pembanding)/(\d+)#i', $queryText, $matches)) {
-            $parsedType = strtolower($matches[1]);
+        // Jika QR adalah URL lama stok-opname?code=..., ekstrak nilai parameter code terlebih dahulu
+        if (preg_match('#stok-opname\?.*?\bcode=([^&\s]+)#i', $queryText, $codeMatches)) {
+            $queryText = trim(urldecode($codeMatches[1]));
+        }
+
+        if (preg_match('#percepat-new/(reagen|baku-pembanding|atk|suku-cadang|perlengkapan-kebersihan|perlengkapan)/(\d+)#i', $queryText, $matches)) {
+            $rawType = strtolower($matches[1]);
+            $parsedType = $rawType === 'perlengkapan-kebersihan' ? 'perlengkapan' : $rawType;
             $parsedId = (int) $matches[2];
+        } elseif (preg_match('/^(atk|suku[-_]?cadang|sc|perlengkapan(?:[-_]?kebersihan)?|pk|reagen|baku[-_]?pembanding|bp)[-:_ ]?(\d+)$/i', $queryText, $matches)) {
+            $prefix = strtolower($matches[1]);
+            $parsedId = (int) $matches[2];
+            if ($prefix === 'atk') {
+                $parsedType = 'atk';
+            } elseif (in_array($prefix, ['suku-cadang', 'suku_cadang', 'sukucadang', 'sc'], true)) {
+                $parsedType = 'suku-cadang';
+            } elseif (str_starts_with($prefix, 'perlengkapan') || $prefix === 'pk') {
+                $parsedType = 'perlengkapan';
+            } elseif ($prefix === 'reagen') {
+                $parsedType = 'reagen';
+            } elseif (str_starts_with($prefix, 'baku') || $prefix === 'bp') {
+                $parsedType = 'baku-pembanding';
+            }
         } elseif (str_starts_with($queryText, 'BPOM-PERCEPAT:')) {
             $parts = explode(':', $queryText);
             if (count($parts) >= 3) {
-                $parsedType = $parts[1];
+                $parsedType = strtolower($parts[1]);
                 $parsedId = (int) $parts[2];
             }
         } elseif (str_starts_with($queryText, '{') && str_ends_with($queryText, '}')) {
@@ -100,6 +119,11 @@ class StokOpnameController extends Controller
                 $parsedId = (int) $json['id'];
                 $parsedType = $json['type'] ?? $json['category'] ?? null;
             }
+        }
+
+        // Jika QR secara eksplisit menyertakan kategori barang, abaikan filter dropdown agar hasil scan tetap ditemukan
+        if ($parsedType) {
+            $type = $parsedType;
         }
 
         $results = [];
