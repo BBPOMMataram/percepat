@@ -165,10 +165,32 @@ class Controller extends BaseController
     }
 
     /**
+     * Cache daftar user Auth-BPOM per request agar tidak memanggil API berulang saat cetak PDF.
+     */
+    private static ?array $authUsersCache = null;
+
+    /**
+     * Tentukan base URL server Auth-BPOM secara aman (kompatibel dengan config:cache).
+     */
+    protected function resolveAuthBaseUrl(): string
+    {
+        $authUrl = env('BACKEND_URL_AUTH');
+        if (!$authUrl) {
+            $host = (string) (request()?->getHost() ?: ($_SERVER['HTTP_HOST'] ?? ''));
+            $appUrl = (string) (config('app.url') ?: env('APP_URL', ''));
+            $isProd = str_contains($host, 'bbpommataram.id') || str_contains($appUrl, 'bbpommataram.id');
+            $authUrl = $isProd ? 'https://auth.bbpommataram.id' : 'http://localhost:8000';
+        }
+        return rtrim($authUrl, '/');
+    }
+
+    /**
      * Resolusi gambar tanda tangan untuk PDF SPB/SBBK (DomPDF).
      * 1. Cek file lokal di storage PERCEPAT (kompatibel TTD lama).
-     * 2. Fallback otomatis ke signature_path di SSO Auth-BPOM (bbpo_auth.users -> HTTP -> Base64 Data URI).
-     * 3. Kembalikan null jika memang belum punya TTD (hindari ikon broken image).
+     * 2. Ambil signature_path dari Auth-BPOM via HTTP API (JWT bearer token -> /api/get-user-by-id & /api/get-all-users).
+     * 3. Fallback ke query lintas DB (bbpo_auth.users) jika tersedia.
+     * 4. Unduh gambar TTD dan ubah menjadi Base64 Data URI agar 100% stabil di DomPDF.
+     * 5. Kembalikan null jika memang belum punya TTD (hindari ikon broken image).
      */
     protected function resolvePdfSignature($model): ?string
     {
@@ -190,29 +212,93 @@ class Controller extends BaseController
             }
         }
 
-        // 2. Cari signature_path terbaru dari database SSO Auth-BPOM (bbpo_auth.users)
+        $authUrl = $this->resolveAuthBaseUrl();
+        $extId = trim((string) ($model->external_user_id ?? ''));
+        $email = trim((string) ($model->email ?? ''));
+        $name  = trim((string) ($model->name ?? ''));
         $authSigPath = null;
-        try {
-            $extId = trim((string) ($model->external_user_id ?? ''));
-            $email = trim((string) ($model->email ?? ''));
-            $name  = trim((string) ($model->name ?? ''));
 
+        // 2. Ambil signature_path terbaru dari Auth-BPOM via HTTP API (memakai JWT token request)
+        $bearerToken = request()?->bearerToken();
+        if ($bearerToken) {
+            // 2a. Lookup langsung via external_user_id
             if ($extId !== '') {
-                $row = DB::table('bbpo_auth.users')->where('id', $extId)->first(['signature_path']);
-                $authSigPath = $row->signature_path ?? null;
+                try {
+                    $userResp = Http::withoutVerifying()
+                        ->withToken($bearerToken)
+                        ->timeout(5)
+                        ->get($authUrl . '/api/get-user-by-id/' . urlencode($extId));
+
+                    if ($userResp->successful()) {
+                        $userData = $userResp->json();
+                        if (is_array($userData) && !empty($userData['signature_path'])) {
+                            $authSigPath = (string) $userData['signature_path'];
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('Gagal lookup user Auth-BPOM via get-user-by-id: ' . $e->getMessage());
+                }
             }
-            if (!$authSigPath && $email !== '') {
-                $row = DB::table('bbpo_auth.users')->where('email', $email)->first(['signature_path']);
-                $authSigPath = $row->signature_path ?? null;
+
+            // 2b. Fallback lookup via daftar user Auth-BPOM (cocokkan id, email, atau nama)
+            if (!$authSigPath && ($extId !== '' || $email !== '' || $name !== '')) {
+                if (self::$authUsersCache === null) {
+                    self::$authUsersCache = [];
+                    try {
+                        $allResp = Http::withoutVerifying()
+                            ->withToken($bearerToken)
+                            ->timeout(8)
+                            ->get($authUrl . '/api/get-all-users');
+                        if ($allResp->successful() && is_array($allResp->json())) {
+                            self::$authUsersCache = $allResp->json();
+                        }
+                    } catch (\Throwable $e) {
+                        Log::warning('Gagal mengambil get-all-users Auth-BPOM untuk TTD PDF: ' . $e->getMessage());
+                    }
+                }
+
+                $lowerEmail = strtolower($email);
+                $lowerName  = strtolower($name);
+                foreach (self::$authUsersCache as $u) {
+                    if (!is_array($u) || empty($u['signature_path'])) {
+                        continue;
+                    }
+                    $uId    = trim((string) ($u['id'] ?? ''));
+                    $uEmail = strtolower(trim((string) ($u['email'] ?? '')));
+                    $uName  = strtolower(trim((string) ($u['name'] ?? '')));
+
+                    if (
+                        ($extId !== '' && $uId === $extId) ||
+                        ($lowerEmail !== '' && $uEmail === $lowerEmail) ||
+                        ($lowerName !== '' && ($uName === $lowerName || str_contains($uName, $lowerName) || str_contains($lowerName, $uName)))
+                    ) {
+                        $authSigPath = (string) $u['signature_path'];
+                        break;
+                    }
+                }
             }
-            if (!$authSigPath && $name !== '') {
-                $row = DB::table('bbpo_auth.users')
-                    ->whereRaw('LOWER(TRIM(name)) = LOWER(TRIM(?))', [$name])
-                    ->first(['signature_path']);
-                $authSigPath = $row->signature_path ?? null;
+        }
+
+        // 3. Fallback lintas DB (bbpo_auth.users) jika 1 server MySQL dan punya akses
+        if (!$authSigPath) {
+            try {
+                if ($extId !== '') {
+                    $row = DB::table('bbpo_auth.users')->where('id', $extId)->first(['signature_path']);
+                    $authSigPath = $row->signature_path ?? null;
+                }
+                if (!$authSigPath && $email !== '') {
+                    $row = DB::table('bbpo_auth.users')->where('email', $email)->first(['signature_path']);
+                    $authSigPath = $row->signature_path ?? null;
+                }
+                if (!$authSigPath && $name !== '') {
+                    $row = DB::table('bbpo_auth.users')
+                        ->whereRaw('LOWER(TRIM(name)) = LOWER(TRIM(?))', [$name])
+                        ->first(['signature_path']);
+                    $authSigPath = $row->signature_path ?? null;
+                }
+            } catch (\Throwable $e) {
+                // Abaikan jika lintas DB tidak tersedia
             }
-        } catch (\Throwable $e) {
-            // Abaikan jika lintas DB tidak tersedia
         }
 
         if (!$authSigPath || trim((string) $authSigPath) === '') {
@@ -226,16 +312,13 @@ class Controller extends BaseController
         }
 
         // Bangun URL lengkap ke server Auth-BPOM
-        $authUrl = env('BACKEND_URL_AUTH');
-        if (!$authUrl) {
-            $isProd = (isset($_SERVER['HTTP_HOST']) && str_contains($_SERVER['HTTP_HOST'], 'bbpommataram.id')) ||
-                      (env('APP_URL') && str_contains(env('APP_URL'), 'bbpommataram.id'));
-            $authUrl = $isProd ? 'https://auth.bbpommataram.id' : 'http://localhost:8000';
-        }
-        $authUrl = rtrim($authUrl, '/');
-
         if (str_starts_with($authSigPath, 'http://') || str_starts_with($authSigPath, 'https://')) {
             $fullUrl = $authSigPath;
+            // Jika Auth-BPOM mengembalikan URL localhost sementara environment production, arahkan ke $authUrl
+            if (str_contains($authUrl, 'bbpommataram.id') && (str_contains($fullUrl, 'localhost') || str_contains($fullUrl, '127.0.0.1'))) {
+                $pathPart = ltrim((string) parse_url($fullUrl, PHP_URL_PATH), '/');
+                $fullUrl = $authUrl . '/' . $pathPart;
+            }
         } else {
             $rel = ltrim($authSigPath, '/');
             if (!str_starts_with($rel, 'storage/')) {
@@ -244,9 +327,9 @@ class Controller extends BaseController
             $fullUrl = $authUrl . '/' . $rel;
         }
 
-        // Ambil byte gambar via HTTP dan ubah menjadi Base64 Data URI agar 100% aman di DomPDF
+        // 4. Ambil byte gambar via HTTP dan ubah menjadi Base64 Data URI agar 100% aman di DomPDF
         try {
-            $resp = Http::timeout(5)->get($fullUrl);
+            $resp = Http::withoutVerifying()->timeout(8)->get($fullUrl);
             if ($resp->successful() && strlen($resp->body()) > 0) {
                 $bytes = $resp->body();
                 $contentType = strtolower(trim(explode(';', (string) $resp->header('Content-Type'))[0]));
@@ -279,8 +362,9 @@ class Controller extends BaseController
 
                 return 'data:' . $contentType . ';base64,' . base64_encode($bytes);
             }
+            Log::warning("Gagal mengunduh gambar TTD Auth-BPOM ({$fullUrl}): HTTP " . $resp->status());
         } catch (\Throwable $e) {
-            Log::warning('Gagal mengambil TTD Auth-BPOM untuk PDF PERCEPAT: ' . $e->getMessage());
+            Log::warning("Gagal mengambil TTD Auth-BPOM ({$fullUrl}) untuk PDF PERCEPAT: " . $e->getMessage());
         }
 
         return null;
