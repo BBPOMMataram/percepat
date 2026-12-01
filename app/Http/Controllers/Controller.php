@@ -218,14 +218,17 @@ class Controller extends BaseController
         $name  = trim((string) ($model->name ?? ''));
         $authSigPath = null;
 
-        // 2. Ambil signature_path terbaru dari Auth-BPOM via HTTP API (memakai JWT token request)
-        $bearerToken = request()?->bearerToken();
-        if ($bearerToken) {
+        // 2. Ambil signature_path terbaru dari Auth-BPOM via HTTP API (memakai JWT cookie access_token / bearer token)
+        $jwtToken = request()?->cookie('access_token') ?: request()?->bearerToken();
+        if ($jwtToken) {
+            $authHeaders = ['Cookie' => 'access_token=' . $jwtToken];
+
             // 2a. Lookup langsung via external_user_id
             if ($extId !== '') {
                 try {
                     $userResp = Http::withoutVerifying()
-                        ->withToken($bearerToken)
+                        ->withToken($jwtToken)
+                        ->withHeaders($authHeaders)
                         ->timeout(5)
                         ->get($authUrl . '/api/get-user-by-id/' . urlencode($extId));
 
@@ -246,7 +249,8 @@ class Controller extends BaseController
                     self::$authUsersCache = [];
                     try {
                         $allResp = Http::withoutVerifying()
-                            ->withToken($bearerToken)
+                            ->withToken($jwtToken)
+                            ->withHeaders($authHeaders)
                             ->timeout(8)
                             ->get($authUrl . '/api/get-all-users');
                         if ($allResp->successful() && is_array($allResp->json())) {
