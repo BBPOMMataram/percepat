@@ -28,21 +28,10 @@ class PermintaanListAtkController extends Controller
         $kasub = ApiUser::where('position', 'kasubbagumum')->first();
         $pemohon = ApiUser::find($datapermintaan->created_by);
         $kabid = ApiUser::find($datapermintaan->katim_selected); // ga pake external_user_id karena saat membuat permintaan baru sudah menyimpan id user
-        function pdfSignature($model)
-        {
-            $signature = $model?->getRawOriginal('signature');
-
-            if ($signature && file_exists(public_path('storage/' . $signature))) {
-                return public_path('storage/' . $signature);
-            }
-
-            return public_path('vendor/assets/images/image-not-found.webp');
-        }
-
-        $penyerahSignature = pdfSignature($penyerah);
-        $kasubSignature    = pdfSignature($kasub);
-        $pemohonSignature  = pdfSignature($pemohon);
-        $kabidSignature    = pdfSignature($kabid);
+        $penyerahSignature = $this->resolvePdfSignature($penyerah);
+        $kasubSignature    = $this->resolvePdfSignature($kasub);
+        $pemohonSignature  = $this->resolvePdfSignature($pemohon);
+        $kabidSignature    = $this->resolvePdfSignature($kabid);
 
         $logobpom = 'storage/bpomri.jpg';
         // return $datapermintaan;

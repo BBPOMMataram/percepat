@@ -163,4 +163,126 @@ class Controller extends BaseController
             'target_user_id' => (string) $pemohonExtId,
         ]);
     }
+
+    /**
+     * Resolusi gambar tanda tangan untuk PDF SPB/SBBK (DomPDF).
+     * 1. Cek file lokal di storage PERCEPAT (kompatibel TTD lama).
+     * 2. Fallback otomatis ke signature_path di SSO Auth-BPOM (bbpo_auth.users -> HTTP -> Base64 Data URI).
+     * 3. Kembalikan null jika memang belum punya TTD (hindari ikon broken image).
+     */
+    protected function resolvePdfSignature($model): ?string
+    {
+        if (!$model) {
+            return null;
+        }
+
+        // 1. Cek TTD lokal di PERCEPAT
+        $localSig = method_exists($model, 'getRawOriginal')
+            ? $model->getRawOriginal('signature')
+            : ($model->signature ?? null);
+
+        if (is_string($localSig) && trim($localSig) !== '') {
+            $cleanLocal = ltrim(trim($localSig), '/');
+            $cleanLocal = preg_replace('#^storage/#', '', $cleanLocal);
+            $localPath = public_path('storage/' . $cleanLocal);
+            if (file_exists($localPath) && is_file($localPath)) {
+                return $localPath;
+            }
+        }
+
+        // 2. Cari signature_path terbaru dari database SSO Auth-BPOM (bbpo_auth.users)
+        $authSigPath = null;
+        try {
+            $extId = trim((string) ($model->external_user_id ?? ''));
+            $email = trim((string) ($model->email ?? ''));
+            $name  = trim((string) ($model->name ?? ''));
+
+            if ($extId !== '') {
+                $row = DB::table('bbpo_auth.users')->where('id', $extId)->first(['signature_path']);
+                $authSigPath = $row->signature_path ?? null;
+            }
+            if (!$authSigPath && $email !== '') {
+                $row = DB::table('bbpo_auth.users')->where('email', $email)->first(['signature_path']);
+                $authSigPath = $row->signature_path ?? null;
+            }
+            if (!$authSigPath && $name !== '') {
+                $row = DB::table('bbpo_auth.users')
+                    ->whereRaw('LOWER(TRIM(name)) = LOWER(TRIM(?))', [$name])
+                    ->first(['signature_path']);
+                $authSigPath = $row->signature_path ?? null;
+            }
+        } catch (\Throwable $e) {
+            // Abaikan jika lintas DB tidak tersedia
+        }
+
+        if (!$authSigPath || trim((string) $authSigPath) === '') {
+            return null;
+        }
+
+        $authSigPath = trim((string) $authSigPath);
+
+        if (str_starts_with($authSigPath, 'data:image/')) {
+            return $authSigPath;
+        }
+
+        // Bangun URL lengkap ke server Auth-BPOM
+        $authUrl = env('BACKEND_URL_AUTH');
+        if (!$authUrl) {
+            $isProd = (isset($_SERVER['HTTP_HOST']) && str_contains($_SERVER['HTTP_HOST'], 'bbpommataram.id')) ||
+                      (env('APP_URL') && str_contains(env('APP_URL'), 'bbpommataram.id'));
+            $authUrl = $isProd ? 'https://auth.bbpommataram.id' : 'http://localhost:8000';
+        }
+        $authUrl = rtrim($authUrl, '/');
+
+        if (str_starts_with($authSigPath, 'http://') || str_starts_with($authSigPath, 'https://')) {
+            $fullUrl = $authSigPath;
+        } else {
+            $rel = ltrim($authSigPath, '/');
+            if (!str_starts_with($rel, 'storage/')) {
+                $rel = 'storage/' . $rel;
+            }
+            $fullUrl = $authUrl . '/' . $rel;
+        }
+
+        // Ambil byte gambar via HTTP dan ubah menjadi Base64 Data URI agar 100% aman di DomPDF
+        try {
+            $resp = Http::timeout(5)->get($fullUrl);
+            if ($resp->successful() && strlen($resp->body()) > 0) {
+                $bytes = $resp->body();
+                $contentType = strtolower(trim(explode(';', (string) $resp->header('Content-Type'))[0]));
+                if (!str_starts_with($contentType, 'image/')) {
+                    $ext = strtolower(pathinfo(parse_url($fullUrl, PHP_URL_PATH) ?: '', PATHINFO_EXTENSION));
+                    $contentType = match ($ext) {
+                        'jpg', 'jpeg' => 'image/jpeg',
+                        'gif' => 'image/gif',
+                        'webp' => 'image/webp',
+                        default => 'image/png',
+                    };
+                }
+
+                // Konversi WebP -> PNG on-the-fly agar DomPDF selalu merender dengan benar
+                if ($contentType === 'image/webp' && function_exists('imagecreatefromstring') && function_exists('imagepng')) {
+                    $img = @imagecreatefromstring($bytes);
+                    if ($img !== false) {
+                        ob_start();
+                        imagealphablending($img, false);
+                        imagesavealpha($img, true);
+                        imagepng($img);
+                        $pngBytes = ob_get_clean();
+                        imagedestroy($img);
+                        if ($pngBytes) {
+                            $bytes = $pngBytes;
+                            $contentType = 'image/png';
+                        }
+                    }
+                }
+
+                return 'data:' . $contentType . ';base64,' . base64_encode($bytes);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Gagal mengambil TTD Auth-BPOM untuk PDF PERCEPAT: ' . $e->getMessage());
+        }
+
+        return null;
+    }
 }

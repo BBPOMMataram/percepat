@@ -29,23 +29,10 @@ class PermintaanListBakuPembandingController extends Controller
         $pemohon = ApiUser::find($datapermintaan->created_by);
         $kabid = ApiUser::find($datapermintaan->katim_selected ?? $datapermintaan->kabid_id);
 
-        if (!function_exists('pdfSignature')) {
-            function pdfSignature($model)
-            {
-                $signature = $model?->getRawOriginal('signature');
-
-                if ($signature && file_exists(public_path('storage/' . $signature))) {
-                    return public_path('storage/' . $signature);
-                }
-
-                return public_path('vendor/assets/images/image-not-found.webp');
-            }
-        }
-
-        $penyerahSignature = pdfSignature($penyerah);
-        $kasubSignature    = pdfSignature($kasub);
-        $pemohonSignature  = pdfSignature($pemohon);
-        $kabidSignature    = pdfSignature($kabid);
+        $penyerahSignature = $this->resolvePdfSignature($penyerah);
+        $kasubSignature    = $this->resolvePdfSignature($kasub);
+        $pemohonSignature  = $this->resolvePdfSignature($pemohon);
+        $kabidSignature    = $this->resolvePdfSignature($kabid);
 
         $logobpom = 'storage/bpomri.jpg';
 

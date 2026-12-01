@@ -279,6 +279,11 @@ class PermintaanSukuCadangController extends Controller
         $pemohon = ApiUser::find($datapermintaan->created_by);
         $kabid = ApiUser::find($datapermintaan->katim_selected);
 
+        $penyerahSignature = $this->resolvePdfSignature($penyerah);
+        $kasubSignature    = $this->resolvePdfSignature($kasub);
+        $pemohonSignature  = $this->resolvePdfSignature($pemohon);
+        $kabidSignature    = $this->resolvePdfSignature($kabid);
+
         $pdf = PDF::loadView('pdf/permintaan-suku-cadang', compact(
             'datapermintaan',
             'datapermintaanlist',
@@ -286,6 +291,10 @@ class PermintaanSukuCadangController extends Controller
             'kasub',
             'pemohon',
             'kabid',
+            'penyerahSignature',
+            'kasubSignature',
+            'pemohonSignature',
+            'kabidSignature',
         ));
 
         return $pdf->download("SPB-SukuCadang-{$permintaanId}.pdf");
